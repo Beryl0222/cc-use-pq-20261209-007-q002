@@ -1,4 +1,4 @@
-import {type RunView} from "./attempts.js";
+import {type AttemptView,type RunView} from "./attempts.js";
 import {type Meet} from "./meet.js";
 import {order} from "../format/records.js";
 
@@ -11,7 +11,7 @@ interface Classified {
   rank:number;
 }
 
-function ranked(rows:Omit<Classified,"rank">[]){
+function ranked<T extends {bib:string;time:number}>(rows:T[]):Array<T&{rank:number}>{
   const ordered=[...rows].sort((a,b)=>a.time-b.time||order(a.bib,b.bib));
   let previous=-1;
   let rank=0;
@@ -32,6 +32,18 @@ function pending(run:RunView){
   return run.status==="waiting"||run.status==="on_course"||run.status==="awaiting_review";
 }
 
+/** 一次尝试的查询摘要：看得出它是第几跑、走哪版布置、由谁裁定。 */
+export function attemptSummary(view:AttemptView){
+  return {
+    ordinal:view.ordinal,layout:view.layout,status:view.status,elapsed:view.elapsed,
+    startedAt:view.startedAt,
+    decision:view.ruling?.decision??view.disposition?.decision??null,
+    official:view.ruling?.official??view.disposition?.official??null,
+    change:view.disposition?.change??(view.layout==="original"?null:view.layout),
+    counted:view.counted
+  };
+}
+
 export function heatResults(meet:Meet,heat:string, group?:string){
   const race=meet.course.heat(heat);
   const results=meet.attempts.all(heat).filter(run=>!group||meet.course.skier(run.bib).group===group);
@@ -39,10 +51,12 @@ export function heatResults(meet:Meet,heat:string, group?:string){
   const other=[];
   for(const run of results){
     const skier=meta(meet.course.skier(run.bib));
+    const attempts=run.attempts.map(attemptSummary);
+    const used={attempt:run.attempt,layout:run.layout,change:run.change,retained:run.retained,attempts};
     if(run.status==="finished"){
-      finish.push({...skier,time:run.elapsed!,proof:run.ruling!.proof});
+      finish.push({...skier,...used,time:run.elapsed!,proof:run.ruling!.proof});
     }else{
-      other.push({...skier,status:run.status,remaining:run.remaining,nextGate:run.nextGate,reason:run.ruling?.reason??null});
+      other.push({...skier,...used,status:run.status,remaining:run.remaining,nextGate:run.nextGate,reason:run.ruling?.reason??run.attempts.at(-1)?.disposition?.reason??null});
     }
   }
   return {heat:race.id,group:group??null,ranking:ranked(finish),other,
@@ -59,8 +73,14 @@ export function overall(meet:Meet, group?:string){
     const a=meet.attempts.for(first.id,skier.bib);
     const b=skier.allowed.has(second.id)?meet.attempts.for(second.id,skier.bib):null;
     const person=meta(skier);
+    const attemptMeta=(run:RunView|null)=>(run?{
+      attempt:run.attempt,layout:run.layout,change:run.change,retained:run.retained,
+      attempts:run.attempts.map(attemptSummary)
+    }:null);
     if(a.status==="finished"&&b?.status==="finished"){
-      finish.push({...person,time:a.elapsed!+b.elapsed!,heats:[a.elapsed,b.elapsed],proofs:[a.ruling!.proof,b.ruling!.proof]});
+      finish.push({...person,time:a.elapsed!+b.elapsed!,heats:[a.elapsed,b.elapsed],
+        proofs:[a.ruling!.proof,b.ruling!.proof],
+        firstUsed:attemptMeta(a),secondUsed:attemptMeta(b)});
     }else{
       const firstPending=pending(a);
       const secondPending=a.status==="finished"&&b&&pending(b);
@@ -68,13 +88,14 @@ export function overall(meet:Meet, group?:string){
         blockers.push({bib:skier.bib,heat:firstPending?first.id:second.id,reason:firstPending?a.status:b!.status});
       }
       const status=a.status!=="finished"?a.status:b?.status??"not_entered";
-      other.push({...person,status,first:a.status,second:b?.status??null});
+      other.push({...person,status,first:a.status,second:b?.status??null,
+        firstUsed:attemptMeta(a),secondUsed:attemptMeta(b)});
     }
   }
   return {race:meet.course.meet,group:group??null,ranking:ranked(finish),other,blockers};
 }
 
-export function splitTimes(run:RunView){
+export function splitTimes(run:{marks:readonly import("./attempts.js").Mark[]}){
   let start:number|undefined;
   let prior:number|undefined;
   return run.marks.map(mark=>{

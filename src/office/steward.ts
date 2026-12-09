@@ -28,6 +28,7 @@ function outcome(a:RunView,b:RunView){
 
 export function resultAudit(previous:Replayed,next:Replayed, heat:string){
   requireThat(previous.meet.course.digest===next.meet.course.digest,"audit_course",0,"成绩比较须使用同一份赛道登记");
+  requireThat(previous.changes.digest===next.changes.digest,"audit_change",0,"成绩比较须使用同一份改设登记");
   requireThat(!previous.failure&&!next.failure,"audit_input",0,"只能比较具备完整收件的成绩");
   const base=previous.meet.attempts.all(heat);
   const after=next.meet.attempts.all(heat);

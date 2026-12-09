@@ -4,13 +4,14 @@ import {createHash} from "node:crypto";
 import {encode,FrameReader,maxBody,maxTape,requireThat,TapeFault} from "../format/frames.js";
 import {event,fields,json} from "../format/records.js";
 import {type Course} from "../race/course.js";
+import {type ChangeBook} from "../race/change.js";
 import {Meet} from "../race/meet.js";
 import {unchanged} from "./replay.js";
 
 const jsonLimit=8*1024*1024;
 const linesLimit=75_000;
 
-export async function pack(source:string,course:Course){
+export async function pack(source:string,course:Course,changes?:ChangeBook){
   const file=await open(source,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);
   let read=0;
   let line=0;
@@ -18,7 +19,7 @@ export async function pack(source:string,course:Course){
   let pending=Buffer.alloc(0);
   const chunks:Buffer[]=[];
   const readback=new FrameReader();
-  const meet=new Meet(course);
+  const meet=new Meet(course,changes);
   const digest=createHash("sha256");
   const textDecoder=new TextDecoder("utf-8",{fatal:true});
   function consume(raw:Buffer,offset:number){

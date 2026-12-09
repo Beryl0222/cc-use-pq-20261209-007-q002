@@ -3,6 +3,7 @@ import {type Event,order} from "../format/records.js";
 import {Attempts} from "./attempts.js";
 import {ClockBook} from "./clocks.js";
 import {Course} from "./course.js";
+import {ChangeBook} from "./change.js";
 
 interface Sequence {
   last:number;
@@ -22,11 +23,18 @@ export interface Received {
 export class Meet {
   readonly attempts:Attempts;
   readonly clocks=new ClockBook();
+  readonly changes:ChangeBook;
   private readonly serials=new Map<string,Sequence>();
   private readonly log:Received[]=[];
 
-  constructor(readonly course:Course){
-    this.attempts=new Attempts(course);
+  constructor(readonly course:Course, changes?:ChangeBook){
+    this.changes=changes??new ChangeBook(course);
+    this.attempts=new Attempts(course,this.changes);
+  }
+
+  /** 登记一份改设（单条、登记册或数组）；重发同编号同内容按重复处理。 */
+  registerChange(raw:unknown){
+    return this.changes.registerDocument(raw);
   }
 
   apply(event:Event){

@@ -1,9 +1,11 @@
 import {type Frame, type Receipt, TapeFault, requireThat} from "./frames.js";
 
-export function fields(raw:unknown, keys:readonly string[], at=0){
+export function fields(raw:unknown, keys:readonly string[], at=0, optional:readonly string[]=[]){
   requireThat(raw!==null&&typeof raw==="object"&&!Array.isArray(raw),"shape",at,"需要一项记录对象");
   const item=raw as {[key:string]:unknown};
-  requireThat(Object.keys(item).length===keys.length&&keys.every(key=>Object.hasOwn(item,key)),
+  const allowed=[...keys,...optional];
+  requireThat(Object.keys(item).every(key=>allowed.includes(key))&&
+    keys.every(key=>Object.hasOwn(item,key)),
     "fields",at,"记录字段与登记合同不一致");
   return item;
 }
@@ -65,8 +67,9 @@ export interface Pulse extends Base {
 
 export interface Verdict extends Base {
   kind:"verdict";
-  decision:"clear"|"dnf"|"dsq"|"dns";
+  decision:"clear"|"dnf"|"dsq"|"dns"|"retain"|"rerun";
   reason:string;
+  change?:string;
 }
 
 export interface Clock extends Base {
@@ -94,12 +97,14 @@ export function event(frame:Frame):Event{
       return {...base(row),kind:"pulse",gate:key(row.gate,at),tick:integer(row.tick,0,2_000_000_000_000,at)};
     }
     case 2:{
-      const row=fields(value,[...shared,"decision","reason"],at);
+      const row=fields(value,[...shared,"decision","reason"],at,["change"]);
       const {decision}=row;
       requireThat(row.kind==="verdict","kind",at,"裁判通道只收确认结果");
-      requireThat(decision==="clear"||decision==="dnf"||decision==="dsq"||decision==="dns",
+      requireThat(decision==="clear"||decision==="dnf"||decision==="dsq"||decision==="dns"||
+        decision==="retain"||decision==="rerun",
         "decision",at,"裁判结果未知");
-      return {...base(row),kind:"verdict",decision,reason:text(row.reason,at,240)};
+      const change=row.change===undefined?undefined:key(row.change,at);
+      return {...base(row),kind:"verdict",decision,reason:text(row.reason,at,240),...(change?{change}:{})};
     }
     case 3:{
       const row=fields(value,[...shared,"offset","from","until"],at);

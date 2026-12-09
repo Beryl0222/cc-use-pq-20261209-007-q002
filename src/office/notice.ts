@@ -35,19 +35,20 @@ export function certify(replay:Replayed,selected:Selection){
   requireThat(current.ranking.length||current.other.length,"notice_empty",0,"所选公告范围没有参赛者");
   const report={
     schema:1,meet:replay.meet.course.meet,tape:{length:replay.bytes,sha256:replay.sha256},
-    register:replay.meet.course.digest,
+    register:replay.meet.course.digest,changes:replay.changes.digest,
     ...current
   };
   return {...report,digest:seal(report)};
 }
 
 export function verify(replay:Replayed,raw:unknown){
-  const report=fields(raw,["schema","meet","tape","register","selected","blocked","ranking","other","blockers","digest"]);
+  const report=fields(raw,["schema","meet","tape","register","changes","selected","blocked","ranking","other","blockers","digest"]);
   const input=fields(report.tape,["length","sha256"]);
   requireThat(report.schema===1&&report.meet===replay.meet.course.meet,"notice_meet",0,"公告赛事或格式不符");
   requireThat(integer(input.length,0,48*1024*1024)===replay.bytes&&input.sha256===replay.sha256,
     "notice_source",0,"公告所指的计时来件不同");
   requireThat(report.register===replay.meet.course.digest,"notice_course",0,"公告当时采用的赛道登记不同");
+  requireThat(report.changes===replay.changes.digest,"notice_change",0,"公告当时采用的改设登记不同");
   const expected=certify(replay,selection(report.selected));
   const {digest,...data}=report;
   requireThat(typeof digest==="string"&&digest===seal(data)&&digest===expected.digest&&
@@ -59,6 +60,18 @@ function cell(raw:unknown){
   return String(raw).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 }
 
+/** 公告行上标明本轮实际计入的是哪一次尝试、走哪版布置。 */
+function usedAttemptLabel(row:Record<string,unknown>):string{
+  if(typeof row.attempt==="number"){
+    if(row.attempt===1) return row.retained===true?"原布置·裁判确认保留":"第 1 次·原布置";
+    return `第 ${row.attempt} 次·改设路线`;
+  }
+  const first=row.firstUsed as {attempt?:number}|null|undefined;
+  const second=row.secondUsed as {attempt?:number}|null|undefined;
+  if(first||second) return `首轮第 ${first?.attempt??1} 次 / 次轮第 ${second?.attempt??1} 次`;
+  return "第 1 次";
+}
+
 export function board(replay:Replayed,selected:Selection){
   const note=certify(replay,selected);
   const heading=cell(note.selected.reference);
@@ -66,8 +79,9 @@ export function board(replay:Replayed,selected:Selection){
     '<!DOCTYPE html>',
     '<html lang="zh"><meta charset="utf-8"><title>'+heading+"</title>",
     '<h1>'+heading+'</h1><p>成绩公告编号 '+note.digest+"</p>",
-    '<table><thead><tr><th>名次</th><th>选手</th><th>地区</th><th>时间（毫秒）</th></tr></thead><tbody>',
-    ...note.ranking.map(r=>'<tr><td>'+r.rank+"</td><td>"+cell(r.name)+"</td><td>"+cell(r.nation)+"</td><td>"+r.time+"</td></tr>"),
+    '<table><thead><tr><th>名次</th><th>选手</th><th>地区</th><th>时间（毫秒）</th><th>本轮采用尝试</th></tr></thead><tbody>',
+    ...note.ranking.map(r=>'<tr><td>'+r.rank+"</td><td>"+cell(r.name)+"</td><td>"+cell(r.nation)+"</td><td>"+r.time+
+      "</td><td>"+cell(usedAttemptLabel(r as Record<string,unknown>))+"</td></tr>"),
     "</tbody></table>",
     "<ul>"+note.other.map(r=>"<li>"+cell(r.name)+"："+cell(r.status)+"</li>").join("")+"</ul></html>"
   ].join("\n");

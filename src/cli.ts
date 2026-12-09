@@ -1,7 +1,7 @@
 import {readFile,stat} from "node:fs/promises";
 import {maxTape,TapeFault,requireThat} from "./format/frames.js";
 import {fields,integer,json,key,text} from "./format/records.js";
-import {loadCourse,replay} from "./intake/replay.js";
+import {loadCourse,loadChangeBook,replay} from "./intake/replay.js";
 import {extract,within,writeNew} from "./intake/proof.js";
 import {compareHeats,heatResults,overall} from "./race/standings.js";
 import {compare,receiptPage,reviewQueue,runFile,summary} from "./office/audit.js";
@@ -10,26 +10,29 @@ import {pack} from "./intake/pack.js";
 import {briefing,handoff,juryOffice} from "./office/officials.js";
 import {resultAudit,scoreCard} from "./office/steward.js";
 import {deviceWindow,groupClearance,stationReport} from "./office/stations.js";
+import {changeRegistry,changeReport} from "./office/change.js";
 
-const shared=["--course","--input","--chunk"];
+const shared=["--course","--input","--chunk","--change"];
 const publication=["--group","--heat","--reference"];
 const commands:Record<string,string[]>={
   pack:["--output"],jury:["--request"],handoff:["--heat","--other-heat"],scorecard:["--heat"],audit:["--heat","--other"],
-  intake:[],timeline:["--heat","--bib"],
+  intake:[],timeline:["--heat","--bib"],attempts:["--heat","--bib"],
   ranking:["--heat","--group"],next:["--heat"],
   stations:["--heat"],device:["--heat","--device"],
   groups:["--heat"],compare:["--other"],splits:["--heat","--other-heat","--bib"],
   receipts:["--device","--after","--limit"],locate:["--from","--to"],
   proof:["--request"],preview:publication,notice:[...publication,"--output"],
-  board:[...publication,"--output"],verify:["--notice"]
+  board:[...publication,"--output"],verify:["--notice"],change:["--change","--output"]
 };
 
 const help=[
   "雪道计时复核站",
   "",
-  "用法：npm start -- 命令 --course 赛道.json --input 计时.ski [--chunk 字节数]",
+  "用法：npm start -- 命令 --course 赛道.json --input 计时.ski [--chunk 字节数] [--change 改设.json]",
   "",
   "pack --output 计时.ski  把设备逐行导出转换成来件",
+  "change --change 改设.json [--input 计时.ski] [--output 文件.json]  登记改设并核对生效位置与受影响尝试",
+  "attempts --heat 轮次 --bib 号码  列出该选手本轮全部尝试及实际采用的一次",
   "jury --request 复核请求.json  查阅指定裁判的材料",
   "handoff --heat 首轮 --other-heat 次轮  查阅次轮起跑资格",
   "scorecard --heat 轮次  查看同成绩的分组",
@@ -111,15 +114,35 @@ export async function dispatch(command:string, raw:string[]){
   requireThat(Object.hasOwn(commands,command),"command",0,"未知命令："+command);
   const opts=new Options(raw,[...shared,...commands[command]]);
   const course=await loadCourse(opts.value("--course"));
-  const path=opts.value("--input");
+  const changes=await loadChangeBook(opts.optional("--change"),course);
   const chunk=opts.number("--chunk",1,256*1024,8192);
-  const diagnostic=new Set(["intake","timeline","next","stations","device","groups","receipts","locate","proof","preview"]);
+  const diagnostic=new Set(["intake","timeline","attempts","next","stations","device","groups","receipts","locate","proof","preview","change"]);
   if(command==="pack"){
-    const tape=await pack(path,course);
+    const tape=await pack(opts.value("--input"),course,changes??undefined);
     await writeNew(opts.value("--output"),tape.data);
     return {sha256:tape.sha256,rows:tape.rows,bytes:tape.bytes};
   }
-  const report=await replay(path,course,chunk,diagnostic.has(command));
+  if(command==="change"){
+    requireThat(changes,"change_option",0,"change 命令需要 --change 改设登记文件");
+    const output=opts.optional("--output");
+    if(opts.optional("--input")){
+      const report=await replay(opts.value("--input"),course,chunk,true,changes);
+      const result=changeReport(report);
+      if(output){
+        await writeNew(output,JSON.stringify(result,null,2)+"\n");
+        return {written:output,changes:result.changes.length,failure:result.tapeFailure};
+      }
+      return result;
+    }
+    const registry=changeRegistry(changes);
+    if(output){
+      await writeNew(output,JSON.stringify(registry,null,2)+"\n");
+      return {written:output,digest:registry.digest,changes:registry.changes.length};
+    }
+    return registry;
+  }
+  const path=opts.value("--input");
+  const report=await replay(path,course,chunk,diagnostic.has(command),changes??undefined);
   const {meet}=report;
   switch(command){
     case "jury":
@@ -129,10 +152,12 @@ export async function dispatch(command:string, raw:string[]){
     case "scorecard":
       return scoreCard(report,opts.identifier("--heat"));
     case "audit":
-      return resultAudit(report,await replay(opts.value("--other"),course,chunk),opts.identifier("--heat"));
+      return resultAudit(report,await replay(opts.value("--other"),course,chunk,false,changes??undefined),opts.identifier("--heat"));
     case "intake":
       return summary(report);
     case "timeline":
+      return runFile(report,opts.identifier("--heat"),opts.identifier("--bib"));
+    case "attempts":
       return runFile(report,opts.identifier("--heat"),opts.identifier("--bib"));
     case "ranking":{
       const heat=opts.optionalId("--heat");
@@ -150,7 +175,7 @@ export async function dispatch(command:string, raw:string[]){
     case "splits":
       return compareHeats(meet,opts.identifier("--heat"),opts.identifier("--other-heat"),opts.identifier("--bib"));
     case "compare":
-      return compare(report,await replay(opts.value("--other"),course,chunk));
+      return compare(report,await replay(opts.value("--other"),course,chunk,false,changes??undefined));
     case "receipts":
       return receiptPage(report,opts.number("--after",0,maxTape,0),opts.number("--limit",1,200,30),opts.optionalId("--device"));
     case "locate":

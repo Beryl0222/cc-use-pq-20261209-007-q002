@@ -4,7 +4,7 @@
 
 ## 使用
 
-需要 Node.js 22 和已准备的锁定依赖。运行 `npm run build` 编译，`npm test` 检查，`npm run acceptance` 用本地合成比赛演练。使用 `npm start -- --help` 查看运行命令。设备导出是逐行 JSON，可以由 `pack` 转成计时来件。登记示例与来件生成代码位于 `tests/fixture.ts`。
+需要 Node.js 22 和已准备的锁定依赖。运行 `npm run build` 编译，`npm test` 检查，`npm run acceptance` 用本地合成比赛演练，`npm run change-acceptance` 演练改设保留与重跑。使用 `npm start -- --help` 查看运行命令。设备导出是逐行 JSON，可以由 `pack` 转成计时来件。登记示例与来件生成代码位于 `tests/fixture.ts`；改设场景的自包含演练见 `tests/change.test.ts` 与 `tests/changeAccept.ts`。
 
 收件报告能指出第一条失败记录的绝对位置。已经完整接收的前缀可以复查，残缺来件在补齐前不能用于签发。计时文件最大 48 MiB，读取块大小可选 1 至 262144 字节。生成的报告以新文件保存。公告摘要绑定登记、原件及当时公布内容，使用 `verify` 回读。摘要负责内容复算，不代表外部签名或加密证明。
 
@@ -13,3 +13,13 @@
 每条记录由三字节 ASCII 标记 `SK1`、一字节通道、四字节无符号大端正文长度、UTF-8 JSON 正文和 32 字节 SHA-256 原始值组成。摘要覆盖头和正文。正文最长 8192 字节。偏移按原始文件字节从零计，区间左闭右开。通道含 1 计时脉冲、2 裁判确认、3 校时。公共字段为 `kind`、`device`、`seq`、`heat`、`bib`。设备从序号 1 开始，同号仅接受相同原正文为重复。脉冲含 `gate` 与 `tick`，裁定含 `decision` 与 `reason`。校时 `bib` 使用 `Clock`，追加 `offset`、`from`、`until`，有效期左闭右开。比赛与校时时刻均精确到整数毫秒。
 
 计时按已登记门点顺序进入进程。门点之间有可接受的时长范围。未完成首轮确认时不能接受第二轮起跑。裁判组有清除等待、标注未出发、未完成及取消资格的权限。分别通过 `timeline`、`next` 和 `handoff` 核对门点、裁判和次轮资格。裁定前能预览临时结果。证明文件列出实际已经接收的记录而非尚未读入的计划位置。
+
+## 改设、保留与重跑
+
+雪道改布不直接覆盖赛道登记：原登记的两轮门点序列永远是 `original` 布置，旧成绩始终按选手当时真实走过的路线复核。一次改设另存为登记文件，经所有命令的 `--change 改设.json` 载入；文件可以是单条改设、`{"changes":[...]}` 登记册或数组。改设字段为 `id`、`title`、`heat` 或 `heats`（适用轮次，一份通知可同时覆盖先出发组与后出发组）、`gates`（新门点完整有序序列，仍须 Start 起、Finish 止并满足分段界限）、`effectiveGate`（实际生效位置，即新序列中改设/换位门点）、可选的 `effectiveAt` 与 `receivedAt`（比赛时钟整数毫秒）、可选 `devices`（新门点的补充设备权限）。每个新门点都必须有已登记传感器覆盖：原登记对该轮的门点权限仍然有效，新门点由改设的 `devices` 声明覆盖。改设按规范化内容计算摘要；同 `id` 同内容的通知重发记为重复登记，同 `id` 不同布置报 `change_conflict`。
+
+裁判处置走第 2 通道裁定记录，`decision` 在 `clear/dnf/dsq/dns` 之外接受 `retain`（确认按原布置保留）与 `rerun`（交给重跑），并可用可选 `change` 字段指向改设编号；缺省时取该轮最新登记的改设。`retain` 只接受已有真实出发、且绑定原布置的尝试；若登记了完整通知时刻，出发时刻不得晚于该锚点，否则报 `retain_timing`。`rerun` 冻结并归档原尝试（状态 `rerun`，全部实测门点与裁定证据保留），随即为同一选手在该轮开辟第 2 次尝试并绑定改设的新布置；继续重跑会产生第 3 次，依此类推。
+
+每条脉冲只按其所属尝试绑定的布置核对门点序号与分段时长：已确定布置的重跑尝试收到旧门点编号（例如新线已是 `Red` 却报 `Blue`）直接报 `gate_sequence`，设备对该门点无权限报 `device_gate`，不能拿旧门点顶替新关卡。尚未区分布置的仅起点尝试会按各登记布置的门点编号与实测分段时长解析，确定后不再改线。新尝试必须走全新门点序列并取得 `clear` 确认才计入本轮；`ranking`、`overall`、`preview`、`notice` 与 `board` 的每行都带 `attempt`（本轮实际采用第几次）、`layout`（`original` 或改设编号）、`retained` 与完整 `attempts` 摘要；`timeline` 与 `attempts` 命令返回每次尝试各自的门点轨迹和证据区间。总榜两轮合计时，每轮取该轮当前计入的尝试。公告除绑定登记与原件外还绑定改设登记摘要 `changes`，`verify` 在改设不同时报 `notice_change`。
+
+`change --change 改设.json` 只回读登记册；加 `--input 来件` 则重放并输出改设复核报告：声明的生效位置、新布置首个实测门点的时刻与字节证据（`observedEffective`），以及按选手归类的工作队列 `unaffectedFinished`（通知前已按原线完赛）、`retained`（裁判确认保留）、`rerunConfirmed`（重跑已按新线确认计入）、`rerunPending`、`retainPending`（已出发未跑完、等待裁判适用规则处置）、`newLayout`（后出发组直接走新线）等。`stations` 的每个门点行附带 `byLayout` 分组，`stationLayouts` 按布置版本组织观测；`device` 窗口跨该轮全部尝试汇总设备脉冲。任意分块大小（1 至 262144 字节）重放结果一致，来件中同一设备序号同正文重发只记 `repeat`，改设通知重发幂等；所有结论仍回到各次真实出发、实测门点回执与裁判记录。

@@ -31,7 +31,7 @@ export interface Skier {
   allowed:Set<string>;
 }
 
-function gate(raw:unknown):Gate{
+export function gate(raw:unknown):Gate{
   const row=fields(raw,["id","label","minimum","maximum"]);
   const minimum=integer(row.minimum,0,100_000);
   return {
@@ -40,14 +40,18 @@ function gate(raw:unknown):Gate{
   };
 }
 
+export function validateGateSequence(gates:readonly Gate[],at=0){
+  requireThat(gates.length>=2&&gates[0].id==="Start"&&gates.at(-1)?.id==="Finish","gates",at,"赛道须包含起点和终点");
+  requireThat(gates[0].minimum===0&&gates[0].maximum===0,"gate_origin",at,"起点不设置分段时长");
+  requireThat(gates.slice(1).every(g=>g.minimum>0),"gate_order",at,"后续门点须有正行进时间");
+  unique(gates,g=>g.id,"gate",at);
+}
+
 function heat(raw:unknown):Heat{
   const row=fields(raw,["id","label","opens","closes","order","gates"]);
   const opens=integer(row.opens,0,2_000_000_000_000);
   const gates=entries(row.gates,80).map(gate);
-  requireThat(gates.length>=2&&gates[0].id==="Start"&&gates.at(-1)?.id==="Finish","gates",0,"赛道须包含起点和终点");
-  requireThat(gates[0].minimum===0&&gates[0].maximum===0,"gate_origin",0,"起点不设置分段时长");
-  requireThat(gates.slice(1).every(g=>g.minimum>0),"gate_order",0,"后续门点须有正行进时间");
-  unique(gates,g=>g.id,"gate");
+  validateGateSequence(gates,0);
   return {id:key(row.id),label:text(row.label),opens,closes:integer(row.closes,opens+1,2_000_000_000_001),
     order:integer(row.order,1,2),gates};
 }
@@ -148,6 +152,16 @@ export class Course {
     const row=this.skier(bib,at);
     requireThat(row.allowed.has(heat),"bib_heat",at,"选手不在此轮起跑名单");
     return row;
+  }
+
+  permitsGate(id:string,heat:string,gateId:string):boolean{
+    const device=this.byDevice.get(id);
+    return !!device&&device.kind==="sensor"&&device.permits.get(heat)?.has(gateId)===true;
+  }
+
+  sensorIds():string[]{
+    return [...this.byDevice.values()].filter(device=>device.kind==="sensor").map(device=>device.id)
+      .sort((a,b)=>order(a,b));
   }
 
   instrument(id:string,heat:string,kind:Device["kind"],gate:string|undefined,at:number){

@@ -4,10 +4,12 @@ import {createHash} from "node:crypto";
 import {FrameReader,TapeFault,maxTape,requireThat} from "../format/frames.js";
 import {event,integer,json} from "../format/records.js";
 import {Course} from "../race/course.js";
+import {ChangeBook} from "../race/change.js";
 import {Meet} from "../race/meet.js";
 
 export interface Replayed {
   meet:Meet;
+  changes:ChangeBook;
   bytes:number;
   through:number;
   peakPayload:number;
@@ -50,7 +52,36 @@ export async function loadCourse(path:string){
   }
 }
 
-export async function replay(path:string,course:Course, chunk:number, diagnostic=false):Promise<Replayed>{
+export async function loadChangeBook(path:string|undefined,course:Course):Promise<ChangeBook|null>{
+  if(path===undefined) return null;
+  const file=await openInput(path);
+  try{
+    const before=await file.stat();
+    const limit=1024*1024;
+    requireThat(before.isFile()&&before.size<=limit,"change_file",0,"改设登记须为容量受限的普通文件");
+    const buffer=Buffer.alloc(before.size+1);
+    let length=0;
+    while(length<buffer.length){
+      const {bytesRead}=await file.read(buffer,length,buffer.length-length,length);
+      if(!bytesRead) break;
+      length+=bytesRead;
+    }
+    const contents=buffer.subarray(0,length);
+    const after=await file.stat();
+    requireThat(contents.length<=limit&&unchanged(before,after,contents.length),"change_changed",0,"改设登记在读取期间变更");
+    let source:string;
+    try{
+      source=new TextDecoder("utf-8",{fatal:true}).decode(contents);
+    }catch{
+      throw new TapeFault("change_utf8",0,"改设登记含无效文字");
+    }
+    return new ChangeBook(course,json(source,0));
+  }finally{
+    await file.close();
+  }
+}
+
+export async function replay(path:string,course:Course, chunk:number, diagnostic=false, changes?:ChangeBook):Promise<Replayed>{
   const chunkSize=integer(chunk,1,256*1024);
   const file=await openInput(path);
   try{
@@ -59,7 +90,8 @@ export async function replay(path:string,course:Course, chunk:number, diagnostic
     const buffer=Buffer.alloc(chunkSize);
     const digest=createHash("sha256");
     const reader=new FrameReader();
-    const meet=new Meet(course);
+    const changeBook=changes??new ChangeBook(course);
+    const meet=new Meet(course,changeBook);
     let cursor=0;
     let failure:Replayed["failure"]=null;
     function remember(error:unknown){
@@ -90,7 +122,7 @@ export async function replay(path:string,course:Course, chunk:number, diagnostic
         remember(error);
       }
     }
-    return {meet,bytes:cursor,through:reader.position,peakPayload:reader.peakPayload,sha256:digest.digest("hex"),failure};
+    return {meet,changes:changeBook,bytes:cursor,through:reader.position,peakPayload:reader.peakPayload,sha256:digest.digest("hex"),failure};
   }finally{
     await file.close();
   }

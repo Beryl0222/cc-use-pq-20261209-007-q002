@@ -4,10 +4,12 @@ import {integer,order,unique} from "../format/records.js";
 import {splitTimes} from "../race/standings.js";
 
 export function summary(replay:Replayed){
-  const {meet,bytes,through,peakPayload,sha256,failure}=replay;
+  const {meet,bytes,through,peakPayload,sha256,failure,changes}=replay;
   const received=meet.history();
   return {meet:meet.course.meet,input:{bytes,through,peakPayload,sha256,failure},
     received:received.length,repeated:received.filter(row=>row.state==="repeat").length,
+    changes:{digest:changes.digest,registered:changes.list().length,
+      ids:changes.list().map(change=>change.id)},
     devices:meet.devices(),heats:meet.course.heats.map(h=>{
       const counts:Record<string,number>={};
       for(const run of meet.attempts.all(h.id)){
@@ -20,9 +22,24 @@ export function summary(replay:Replayed){
 export function runFile(replay:Replayed,heat:string,bib:string){
   const value=replay.meet.attempts.for(heat,bib);
   const track=splitTimes(value);
-  const evidence=uniqueEvidence(track.flatMap(row=>[row.origin,row.calibration]).concat(value.ruling?[value.ruling.proof]:[]));
+  const attemptFiles=value.attempts.map(view=>({
+    ...view,
+    summary:{ordinal:view.ordinal,layout:view.layout,status:view.status,elapsed:view.elapsed,
+      decision:view.ruling?.decision??view.disposition?.decision??null,
+      official:view.ruling?.official??view.disposition?.official??null,
+      change:view.disposition?.change??(view.layout==="original"?null:view.layout),
+      counted:view.counted},
+    track:splitTimes(view)
+  }));
+  const evidenceItems=track.flatMap(row=>[row.origin,row.calibration]);
+  for(const attempt of value.attempts){
+    for(const row of splitTimes(attempt)) evidenceItems.push(row.origin,row.calibration);
+    if(attempt.ruling) evidenceItems.push(attempt.ruling.proof);
+    if(attempt.disposition) evidenceItems.push(attempt.disposition.proof);
+  }
+  const evidence=uniqueEvidence(evidenceItems);
   const {marks,...rest}=value;
-  return {run:rest,track,evidence,marks};
+  return {run:rest,track,attempts:attemptFiles,evidence,marks};
 }
 
 function uniqueEvidence(items:Receipt[]){
@@ -73,6 +90,7 @@ export function receiptPage(replay:Replayed,after:number,limit:number,device?:st
 
 export function compare(first:Replayed,second:Replayed){
   requireThat(first.meet.course.digest===second.meet.course.digest,"comparison_course",0,"比较的来件须采用同一份登记");
+  requireThat(first.changes.digest===second.changes.digest,"comparison_change",0,"比较的来件须采用同一份改设登记");
   requireThat(!first.failure&&!second.failure,"comparison_input",0,"只能比较有完整收件记录的文件");
   const identity=(row:{device:string;seq:number})=>row.device+"/"+row.seq;
   const indexed=(source:Replayed)=>unique(source.meet.history().filter(x=>x.state==="accepted"),identity,"comparison_identity");
